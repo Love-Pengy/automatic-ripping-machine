@@ -614,3 +614,106 @@ async def test_tmdb_find_body_that_is_not_a_json_object(http_client, body, why) 
     respx.get(f"{_TMDB}/find/tt0000001").mock(return_value=httpx.Response(200, **body))
     with pytest.raises(LookupError, match=f"tmdb find returned a {why} response"):
         await TMDBClient("k", http_client).find_by_imdb_id("tt0000001")
+
+
+# --- MusicBrainz retries -----------------------------------------------------
+
+_MB_DISC = "https://musicbrainz.org/ws/2/discid/d1"
+_MB_ALBUM = {"releases": [{"title": "Album", "date": "2001"}]}
+
+
+@respx.mock
+async def test_mb_retries_a_busy_answer_until_it_gets_one(http_client) -> None:  # type: ignore[no-untyped-def]
+    """MusicBrainz's 503 (busy or rate-limited) is asked again; the next answer stands."""
+    route = respx.get(_MB_DISC).mock(side_effect=[httpx.Response(503), httpx.Response(200, json=_MB_ALBUM)])
+    hit = await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")
+    assert hit.title == "Album"
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_mb_retries_a_bad_gateway(http_client) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(side_effect=[httpx.Response(502), httpx.Response(200, json=_MB_ALBUM)])
+    assert (await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")).title == "Album"
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_mb_retries_a_dropped_connection(http_client) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(side_effect=[httpx.ConnectError("reset"), httpx.Response(200, json=_MB_ALBUM)])
+    assert (await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")).title == "Album"
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_mb_gives_up_on_a_busy_server_after_the_last_retry(http_client) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(return_value=httpx.Response(503))
+    with pytest.raises(LookupError, match="5xx status=503"):
+        await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")
+    assert route.call_count == len(mb_mod._RETRY_DELAYS_SECONDS) + 1
+
+
+@respx.mock
+async def test_mb_gives_up_on_a_dead_connection_after_the_last_retry(http_client) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(LookupError, match="transport error"):
+        await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")
+    assert route.call_count == len(mb_mod._RETRY_DELAYS_SECONDS) + 1
+
+
+@respx.mock
+async def test_mb_does_not_retry_a_timeout(http_client) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(LookupTimeout):
+        await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("status", [400, 404, 500, 504])
+@respx.mock
+async def test_mb_does_not_retry_other_statuses(http_client, status: int) -> None:  # type: ignore[no-untyped-def]
+    route = respx.get(_MB_DISC).mock(return_value=httpx.Response(status))
+    with pytest.raises(LookupError):
+        await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_mb_pauses_back_off_and_honour_retry_after(http_client, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """Each retry waits its backoff, or a longer Retry-After; a dropped
+    connection waits the plain backoff."""
+    monkeypatch.setattr(mb_mod, "_RETRY_DELAYS_SECONDS", (1.0, 2.0, 4.0))
+    monkeypatch.setattr(mb_mod, "_MAX_RETRY_AFTER_SECONDS", 8.0)
+    pauses: list[float] = []
+
+    async def _record_pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(mb_mod.asyncio, "sleep", _record_pause)
+    respx.get(_MB_DISC).mock(
+        side_effect=[
+            httpx.Response(503),
+            httpx.Response(503, headers={"Retry-After": "5"}),
+            httpx.ConnectError("reset"),
+            httpx.Response(200, json=_MB_ALBUM),
+        ]
+    )
+    assert (await MusicBrainzClient("ua/1.0", http_client).lookup_disc_id("d1")).title == "Album"
+    assert pauses == [1.0, 5.0, 4.0]
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected"),
+    [
+        (None, 2.0),  # no header: the backoff
+        ("5", 5.0),  # longer than the backoff: the server's wish
+        ("1", 2.0),  # shorter than the backoff: the backoff
+        ("120", 8.0),  # past the cap: the cap
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 2.0),  # an HTTP date: the backoff
+        ("soon", 2.0),  # garbage: the backoff
+    ],
+)
+def test_mb_retry_delay(monkeypatch: pytest.MonkeyPatch, retry_after: str | None, expected: float) -> None:
+    monkeypatch.setattr(mb_mod, "_MAX_RETRY_AFTER_SECONDS", 8.0)
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    assert mb_mod._retry_delay(httpx.Response(503, headers=headers), 2.0) == expected

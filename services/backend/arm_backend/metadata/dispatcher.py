@@ -9,7 +9,7 @@ from typing import Any, Literal
 import httpx
 
 from arm_backend.identity.sources.registry import hint_sources_setting
-from arm_backend.metadata.base import LookupError, MetadataResult
+from arm_backend.metadata.base import LookupError, LookupTimeout, MetadataResult
 from arm_backend.metadata.musicbrainz import TOC_NOT_FOUND
 from arm_backend.metadata.source_selection import fingerprint_sources, online_source_ids, sources_for
 from arm_backend.metadata.sources import Kind, OnlineSource, build_online_sources, capability
@@ -21,8 +21,8 @@ from arm_common.schemas import ScanResult
 logger = logging.getLogger("arm_backend.metadata.dispatcher")
 
 PROVIDER_TIMEOUT_SECONDS = 8.0
-
 DISPATCH_TIMEOUT_SECONDS = 25.0
+MUSIC_DISC_ID_TIMEOUT_SECONDS = 20.0
 
 # A release year at the end of a disc-hint title (`THE_OFFICE_2005_S1_D2` ->
 # "the office 2005"). Capped at 2029 so a title ending in a later number
@@ -163,7 +163,12 @@ class MetadataDispatcher:
             if lookup is None:
                 continue
             hit = await self._call(
-                source.id, lookup(cfg, disc_id, scan.cd_toc), step="disc_id", kind="music", detail=disc_id
+                source.id,
+                lookup(cfg, disc_id, scan.cd_toc),
+                step="disc_id",
+                kind="music",
+                detail=disc_id,
+                timeout=MUSIC_DISC_ID_TIMEOUT_SECONDS,
             )
             if hit is not None:
                 return hit
@@ -326,10 +331,13 @@ class MetadataDispatcher:
         kind: AttemptKind | None,
         outcome: AttemptOutcome,
         detail: str | None,
+        reason: str | None = None,
     ) -> None:
-        self._log().attempts.append(
-            {"source": source, "step": step, "kind": kind, "outcome": outcome, "detail": detail}
-        )
+        """Append one attempt; `reason` (why a call failed) only when there is one."""
+        attempt: dict[str, Any] = {"source": source, "step": step, "kind": kind, "outcome": outcome, "detail": detail}
+        if reason is not None:
+            attempt["reason"] = reason
+        self._log().attempts.append(attempt)
 
     def _walk(self, cfg: Config, kind: AttemptKind, step: AttemptStep, detail: str | None) -> tuple[OnlineSource, ...]:
         """`sources_for(cfg, kind)`, recording the listed sources skipped for a
@@ -365,27 +373,50 @@ class MetadataDispatcher:
         step: AttemptStep | None = None,
         kind: AttemptKind | None = None,
         detail: str | None = None,
+        timeout: float | None = None,
     ) -> MetadataResult | None:
-        """Await one provider call. With a `step`, the outcome is recorded in
+        """Await one provider call, bounded by `timeout`
+        With a `step`, the outcome is recorded in
         `last_attempts` (id enrichment passes none: it is not a match)."""
+        budget = PROVIDER_TIMEOUT_SECONDS if timeout is None else timeout
         outcome: AttemptOutcome
+        reason: str | None = None
+        result: MetadataResult | None = None
         try:
-            result: MetadataResult | None = await asyncio.wait_for(coro, timeout=PROVIDER_TIMEOUT_SECONDS)
-            if result is not None:
-                # The source id keys provider_raw and identity.provider.
-                result.provider = source_id
-            outcome = "miss" if result is None else "hit"
-            if step == "disc_id" and result is not None and (result.payload or {}).get("toc_match") == "fuzzy":
-                detail = "matched by track layout"
+            result = await asyncio.wait_for(coro, timeout=budget)
         except asyncio.TimeoutError:
             logger.info("metadata.%s timeout", source_id)
-            result, outcome = None, "timeout"
+            outcome, reason = "timeout", f"no answer within {budget:g} s"
+        except LookupTimeout as e:
+            logger.info("metadata.%s timeout: %s", source_id, e)
+            outcome, reason = "timeout", str(e)
         except LookupError as e:
             logger.info("metadata.%s miss: %s", source_id, e)
-            result, outcome = None, "error"
-            if str(e) == TOC_NOT_FOUND:
-                # The fuzzy TOC fallback ran and nothing fit: an answer, not a fault.
-                outcome, detail = "miss", "no release fits the track layout"
+            outcome, detail, reason = _lookup_error_outcome(e, detail)
+        else:
+            outcome, detail = _answer_outcome(result, source_id, step, detail)
         if step is not None:
-            self._record(source_id, step, kind, outcome, detail)
+            self._record(source_id, step, kind, outcome, detail, reason)
         return result
+
+
+def _answer_outcome(
+    result: MetadataResult | None, source_id: str, step: AttemptStep | None, detail: str | None
+) -> tuple[AttemptOutcome, str | None]:
+    """(outcome, detail) for a provider call that answered, stamping a hit with
+    the source id (it keys provider_raw and identity.provider)."""
+    if result is None:
+        return "miss", detail
+    result.provider = source_id
+    if step == "disc_id" and (result.payload or {}).get("toc_match") == "fuzzy":
+        return "hit", "matched by track layout"
+    return "hit", detail
+
+
+def _lookup_error_outcome(e: LookupError, detail: str | None) -> tuple[AttemptOutcome, str | None, str | None]:
+    """(outcome, detail, reason) for a provider's LookupError. The fuzzy TOC
+    fallback finding nothing is a miss (an answer, not a fault); anything else
+    is an error whose message is the reason."""
+    if str(e) == TOC_NOT_FOUND:
+        return "miss", "no release fits the track layout", None
+    return "error", detail, str(e)

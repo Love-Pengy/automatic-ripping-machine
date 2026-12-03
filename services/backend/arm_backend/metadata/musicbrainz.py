@@ -42,6 +42,45 @@ async def _rate_limit() -> None:
         _last_call_at = time.monotonic()
 
 
+# MusicBrainz answers 503 when it is shedding load or a client is over its rate
+# limit, and a gateway in front of it answers 502 when a backend drops out.
+_RETRY_STATUSES = frozenset({502, 503})
+# The pause before each retry; one more try follows the last.
+_RETRY_DELAYS_SECONDS: tuple[float, ...] = (1.0, 2.0, 4.0)
+# The longest pause a Retry-After header can ask for; a longer one is cut to this.
+_MAX_RETRY_AFTER_SECONDS = 8.0
+
+
+class _TransportFailure(LookupError):
+    """The request never got an answer (a connection or protocol failure other than a timeout)."""
+
+
+def _retry_delay(response: httpx.Response, backoff: float) -> float:
+    """The pause before asking again after a busy answer: the backoff, or the
+    server's Retry-After seconds when longer (capped). A Retry-After that is
+    missing, a date, or garbage leaves the backoff."""
+    try:
+        retry_after = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        return backoff
+    return max(backoff, min(retry_after, _MAX_RETRY_AFTER_SECONDS))
+
+
+def _parse_response(r: httpx.Response, not_found_detail: str | None) -> dict[str, Any]:
+    """The JSON object of a 200; any other status as a LookupError.
+
+    `not_found_detail`, when set, gives a 404 a caller-specific message
+    (e.g. "disc_id not found" — an expected miss, not a generic HTTP error).
+    """
+    if not_found_detail is not None and r.status_code == 404:
+        raise LookupError(not_found_detail)
+    if r.status_code >= 500:
+        raise LookupError(f"musicbrainz 5xx status={r.status_code}")
+    if r.status_code != 200:
+        raise LookupError(f"musicbrainz status={r.status_code}")
+    return json_object(r, "musicbrainz")
+
+
 _DISC_NOT_FOUND = "musicbrainz disc_id not found"
 _DISC_NO_RELEASES = "musicbrainz disc_id has no releases"
 TOC_NOT_FOUND = "musicbrainz toc not found"
@@ -83,19 +122,35 @@ class MusicBrainzClient:
         self._http = http
 
     async def _get(self, path: str, params: dict[str, Any], *, not_found_detail: str | None = None) -> dict[str, Any]:
-        """Rate-limit, execute GET, handle transport errors and bad statuses.
+        """GET `path` (retrying while MusicBrainz is busy) and return its JSON
+        body; a final failure or non-200 status raises LookupError /
+        LookupTimeout (see `_parse_response` for `not_found_detail`)."""
+        return _parse_response(await self._send_with_retries(path, params), not_found_detail)
 
-        Enforces the 1 req/s rate limit, sets the required User-Agent header,
-        and converts transport failures and non-200 HTTP statuses into the
-        appropriate LookupError / LookupTimeout. Returns the parsed JSON body.
+    async def _send_with_retries(self, path: str, params: dict[str, Any]) -> httpx.Response:
+        """The answer to GET `path`, asking again after each pause  while the answer is a busy
+        status or the connection fails. The last try's answer or failure stands. A timeout
+        is not retried: one more would outlast the caller's budget."""
+        for backoff in _RETRY_DELAYS_SECONDS:
+            try:
+                r = await self._send(path, params)
+            except _TransportFailure as e:
+                logger.info("musicbrainz retry in %.1fs path=%s: %s", backoff, path, e)
+                await asyncio.sleep(backoff)
+                continue
+            if r.status_code not in _RETRY_STATUSES:
+                return r
+            delay = _retry_delay(r, backoff)
+            logger.info("musicbrainz retry in %.1fs path=%s status=%s", delay, path, r.status_code)
+            await asyncio.sleep(delay)
+        return await self._send(path, params)
 
-        `not_found_detail`, when set, gives a 404 a caller-specific message
-        (e.g. "disc_id not found" — an expected miss, not a generic HTTP error).
-        """
+    async def _send(self, path: str, params: dict[str, Any]) -> httpx.Response:
+        """One rate-limited GET with the required User-Agent. A timeout raises
+        LookupTimeout; any other transport failure raises _TransportFailure."""
         await _rate_limit()
-
         try:
-            r = await self._http.get(
+            return await self._http.get(
                 f"{_base_url()}{path}",
                 params=params,
                 headers={"User-Agent": self._user_agent, "Accept": "application/json"},
@@ -103,16 +158,7 @@ class MusicBrainzClient:
         except httpx.TimeoutException as e:
             raise LookupTimeout("musicbrainz timeout") from e
         except httpx.HTTPError as e:
-            raise LookupError(f"musicbrainz transport error: {e}") from e
-
-        if not_found_detail is not None and r.status_code == 404:
-            raise LookupError(not_found_detail)
-        if r.status_code >= 500:
-            raise LookupError(f"musicbrainz 5xx status={r.status_code}")
-        if r.status_code != 200:
-            raise LookupError(f"musicbrainz status={r.status_code}")
-
-        return json_object(r, "musicbrainz")
+            raise _TransportFailure(f"musicbrainz transport error: {e}") from e
 
     async def lookup_disc_id(self, disc_id: str, toc: str | None = None) -> MetadataResult:
         """Exact disc-ID lookup. When that disc isn't listed (404 or no

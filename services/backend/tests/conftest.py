@@ -38,6 +38,18 @@ def _unspaced_musicbrainz_calls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _unpaused_musicbrainz_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove the MusicBrainz client's pauses before a retry (1 s, 2 s, 4 s and
+    any Retry-After), keeping the number of retries. Every test of a busy or
+    unreachable MusicBrainz would otherwise wait 7 s for real. The import sits
+    in the fixture for the same reason as above."""
+    from arm_backend.metadata import musicbrainz
+
+    monkeypatch.setattr(musicbrainz, "_RETRY_DELAYS_SECONDS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(musicbrainz, "_MAX_RETRY_AFTER_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_logging() -> Iterator[None]:
     """Undo what a test does to the root logger and the service-set logger levels.
 

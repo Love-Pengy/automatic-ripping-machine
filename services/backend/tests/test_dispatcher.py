@@ -1417,6 +1417,95 @@ async def test_cd_fuzzy_toc_miss_records_a_miss_with_a_reason():
     }
 
 
+def _cd_source(lookup):
+    """A fake MusicBrainz source whose lookup_disc_id is `lookup(disc_id)`."""
+
+    class Mb:
+        id = "musicbrainz"
+        media_types = frozenset({"music"})
+        requires_key = None
+
+        def configured(self, cfg):
+            return None
+
+        async def lookup_disc_id(self, cfg, disc_id, toc=None):
+            return await lookup(disc_id)
+
+    return Mb()
+
+
+async def _identify_cd(source):
+    scan = ScanResult(disc_type=DiscType.CD, musicbrainz_disc_id="abc")
+    async with httpx.AsyncClient() as client:
+        dispatcher = MetadataDispatcher(client, sources={"musicbrainz": source})
+        result = await dispatcher.identify(scan, _config())
+    return result, dispatcher.last_attempts
+
+
+async def test_cd_error_records_why_the_lookup_failed():
+    from arm_backend.metadata.base import LookupError
+
+    async def _busy(disc_id):
+        raise LookupError("musicbrainz 5xx status=503")
+
+    result, attempts = await _identify_cd(_cd_source(_busy))
+    assert result is None
+    assert attempts == [
+        {
+            "source": "musicbrainz",
+            "step": "disc_id",
+            "kind": "music",
+            "outcome": "error",
+            "detail": "abc",
+            "reason": "musicbrainz 5xx status=503",
+        }
+    ]
+
+
+async def test_a_provider_timeout_records_a_timeout_not_an_error():
+    """The provider's own httpx timeout (LookupTimeout, a LookupError) is a timeout."""
+    from arm_backend.metadata.base import LookupTimeout
+
+    async def _slow(disc_id):
+        raise LookupTimeout("musicbrainz timeout")
+
+    _, attempts = await _identify_cd(_cd_source(_slow))
+    assert (attempts[0]["outcome"], attempts[0]["reason"]) == ("timeout", "musicbrainz timeout")
+
+
+async def test_the_dispatch_timeout_records_its_budget(monkeypatch):
+    import asyncio
+
+    from arm_backend.metadata import dispatcher as dispatcher_mod
+
+    monkeypatch.setattr(dispatcher_mod, "MUSIC_DISC_ID_TIMEOUT_SECONDS", 0.01)
+
+    async def _hang(disc_id):
+        await asyncio.sleep(1.0)
+
+    _, attempts = await _identify_cd(_cd_source(_hang))
+    assert (attempts[0]["outcome"], attempts[0]["reason"]) == ("timeout", "no answer within 0.01 s")
+
+
+async def test_cd_lookup_gets_the_music_disc_id_budget(monkeypatch):
+    """A disc-id lookup slower than the per-provider default (which its retries
+    can be) still answers: it runs under MUSIC_DISC_ID_TIMEOUT_SECONDS."""
+    import asyncio
+
+    from arm_backend.metadata import dispatcher as dispatcher_mod
+    from arm_backend.metadata.base import MetadataResult
+
+    monkeypatch.setattr(dispatcher_mod, "PROVIDER_TIMEOUT_SECONDS", 0.01)
+
+    async def _after_a_retry(disc_id):
+        await asyncio.sleep(0.05)
+        return MetadataResult(title="Album", year=None, kind="music")
+
+    result, attempts = await _identify_cd(_cd_source(_after_a_retry))
+    assert result is not None and result.provider == "musicbrainz"
+    assert attempts[0]["outcome"] == "hit"
+
+
 async def test_overlapping_identifies_keep_their_own_attempts():
     """The dispatcher is shared by the app: two discs identified at once must
     not see each other's attempts (or suppress each other's skip entries)."""
