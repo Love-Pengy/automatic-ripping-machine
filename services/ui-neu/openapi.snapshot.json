@@ -14290,6 +14290,13 @@
             },
             "type": "array",
             "title": "Tracks"
+          },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Genres"
           }
         },
         "type": "object",
@@ -14495,6 +14502,13 @@
             },
             "type": "array",
             "title": "Tracks"
+          },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Genres"
           }
         },
         "additionalProperties": true,
@@ -14512,6 +14526,7 @@
           "track_total",
           "disc_number",
           "year",
+          "genre",
           "musicbrainz_release_id",
           "cover"
         ],
@@ -14574,6 +14589,17 @@
               }
             ],
             "title": "Year"
+          },
+          "genre": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genre"
           },
           "disc_number": {
             "anyOf": [

@@ -3394,6 +3394,10 @@ export type MetadataReleaseDetail = {
      * Tracks
      */
     tracks?: Array<MetadataReleaseTrack>;
+    /**
+     * Genres
+     */
+    genres?: Array<string>;
 };
 
 /**
@@ -3520,6 +3524,10 @@ export type MusicMeta = {
      * Tracks
      */
     tracks?: Array<MusicTrackMeta>;
+    /**
+     * Genres
+     */
+    genres?: Array<string>;
     [key: string]: unknown;
 };
 
@@ -3529,7 +3537,7 @@ export type MusicMeta = {
  * What a music session writes into each encoded track: one value per
  * `MusicTags` field, then the embedded cover. Settings order.
  */
-export type MusicTagField = 'artist' | 'album_artist' | 'album' | 'title' | 'track_number' | 'track_total' | 'disc_number' | 'year' | 'musicbrainz_release_id' | 'cover';
+export type MusicTagField = 'artist' | 'album_artist' | 'album' | 'title' | 'track_number' | 'track_total' | 'disc_number' | 'year' | 'genre' | 'musicbrainz_release_id' | 'cover';
 
 /**
  * MusicTags
@@ -3559,6 +3567,10 @@ export type MusicTags = {
      * Year
      */
     year?: number | null;
+    /**
+     * Genre
+     */
+    genre?: string | null;
     /**
      * Disc Number
      */
