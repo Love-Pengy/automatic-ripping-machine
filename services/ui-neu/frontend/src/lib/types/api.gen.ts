@@ -1769,6 +1769,23 @@ export type FixPermsResponse = {
 };
 
 /**
+ * GenreVote
+ *
+ * A genre and the MusicBrainz votes it has. A bare name (as genres were
+ * stored before their votes were) reads as a genre with no known votes.
+ */
+export type GenreVote = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Votes
+     */
+    votes?: number | null;
+};
+
+/**
  * GpuProbeAllScheduled
  *
  * 202 body for a re-probe of every enabled, idle row: the ids whose
@@ -3397,7 +3414,7 @@ export type MetadataReleaseDetail = {
     /**
      * Genres
      */
-    genres?: Array<string>;
+    genres?: Array<GenreVote>;
 };
 
 /**
@@ -3423,7 +3440,7 @@ export type MetadataReleaseTrack = {
     /**
      * Genres
      */
-    genres?: Array<string>;
+    genres?: Array<GenreVote>;
 };
 
 /**
@@ -3539,7 +3556,7 @@ export type MusicMeta = {
     /**
      * Genres
      */
-    genres?: Array<string>;
+    genres?: Array<GenreVote>;
     [key: string]: unknown;
 };
 
@@ -3624,7 +3641,7 @@ export type MusicTrackMeta = {
     /**
      * Genres
      */
-    genres?: Array<string>;
+    genres?: Array<GenreVote>;
     [key: string]: unknown;
 };
 
@@ -4843,6 +4860,10 @@ export type SessionCreateRequest = {
     music_cover_size?: MusicCoverSize | null;
     music_cover_max_size?: MusicCoverMaxSize | null;
     music_genre_limit?: MusicGenreLimit | null;
+    /**
+     * Music Genre Min Usage
+     */
+    music_genre_min_usage?: number | null;
 };
 
 /**
@@ -4914,6 +4935,10 @@ export type SessionUpdateRequest = {
     music_cover_size?: MusicCoverSize | null;
     music_cover_max_size?: MusicCoverMaxSize | null;
     music_genre_limit?: MusicGenreLimit | null;
+    /**
+     * Music Genre Min Usage
+     */
+    music_genre_min_usage?: number | null;
 };
 
 /**
@@ -4958,6 +4983,10 @@ export type SessionView = {
     music_cover_size: MusicCoverSize;
     music_cover_max_size: MusicCoverMaxSize;
     music_genre_limit: MusicGenreLimit;
+    /**
+     * Music Genre Min Usage
+     */
+    music_genre_min_usage: number;
     /**
      * Created By User Id
      */
