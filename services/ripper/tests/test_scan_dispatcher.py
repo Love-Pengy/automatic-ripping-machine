@@ -62,6 +62,7 @@ def _patch(
     monkeypatch.setattr(scan_dispatcher, "scan_makemkv", _makemkv)
     monkeypatch.setattr(scan_dispatcher, "scan_cd", _cd)
     monkeypatch.setattr(scan_dispatcher, "scan_data", _data)
+    monkeypatch.setattr(scan_dispatcher, "holds_audio_tracks", lambda _p: False)
     monkeypatch.setattr(scan_dispatcher.iso_extract, "extract", _extract)
     monkeypatch.setattr(scan_dispatcher.iso_extract, "discard_all", _discard)
     return seen
@@ -184,13 +185,17 @@ class _Calls:
         makemkv: ScanResult | Exception,
         cd: ScanResult | None = None,
         data: ScanResult | None = None,
+        audio: bool = False,
     ) -> None:
         self.cd_calls = 0
         self.data_calls = 0
+        self.makemkv_calls = 0
+        self.audio_asked: list[str] = []
 
         async def _makemkv(
             _p: str, _min: int, *, timeout_seconds: float | None = None, idle_seconds: float | None = None
         ) -> ScanResult:
+            self.makemkv_calls += 1
             if isinstance(makemkv, Exception):
                 raise makemkv
             return makemkv
@@ -204,9 +209,14 @@ class _Calls:
             assert data is not None, "blkid / data fallback must not run"
             return data
 
+        def _holds_audio_tracks(p: str) -> bool:
+            self.audio_asked.append(p)
+            return audio
+
         monkeypatch.setattr(scan_dispatcher, "scan_makemkv", _makemkv)
         monkeypatch.setattr(scan_dispatcher, "scan_cd", _cd)
         monkeypatch.setattr(scan_dispatcher, "scan_data", _data)
+        monkeypatch.setattr(scan_dispatcher, "holds_audio_tracks", _holds_audio_tracks)
 
 
 async def test_undecryptable_disc_is_not_a_data_disc(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,3 +323,48 @@ async def test_an_image_makemkv_cannot_open_with_a_video_layout_keeps_the_open_f
         await scan_dispatcher.scan("/dev/sr0", 120)
 
     assert excinfo.value is failure
+
+
+async def test_an_audio_cd_is_read_by_libdiscid_without_running_makemkv(monkeypatch: pytest.MonkeyPatch) -> None:
+    # makemkvcon can sit on an audio CD for minutes on a Blu-ray / UHD drive before giving up on it.
+    cd = ScanResult(disc_type=DiscType.CD, musicbrainz_disc_id="abc", raw={"track_count": 12})
+    calls = _Calls(monkeypatch, makemkv=ScanResult(disc_type=DiscType.BLURAY, titles=_TITLES), cd=cd, audio=True)
+
+    result = await scan_dispatcher.scan("/dev/sr0", 120)
+
+    assert result is cd
+    assert calls.makemkv_calls == 0
+    assert calls.data_calls == 0
+
+
+async def test_an_audio_toc_libdiscid_cannot_read_still_gets_the_makemkv_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    titled = ScanResult(disc_type=DiscType.DVD, titles=_TITLES)
+    calls = _Calls(monkeypatch, makemkv=titled, cd=None, audio=True)
+
+    result = await scan_dispatcher.scan("/dev/sr0", 120)
+
+    assert result is titled
+    assert calls.makemkv_calls == 1
+
+
+async def test_a_disc_without_audio_tracks_scans_makemkv_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    titled = ScanResult(disc_type=DiscType.BLURAY, titles=_TITLES)
+    calls = _Calls(monkeypatch, makemkv=titled, cd=ScanResult(disc_type=DiscType.CD), audio=False)
+
+    result = await scan_dispatcher.scan("/dev/sr0", 120)
+
+    assert result is titled
+    assert calls.cd_calls == 0
+    assert calls.audio_asked == ["/dev/sr0"]
+
+
+async def test_an_iso_source_never_asks_the_kernel_for_a_toc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    iso = tmp_path / "disc.iso"
+    iso.write_bytes(b"")
+    titled = ScanResult(disc_type=DiscType.DVD, titles=_TITLES)
+    calls = _Calls(monkeypatch, makemkv=titled, audio=True)
+
+    result = await scan_dispatcher.scan(str(iso), 120)
+
+    assert result is titled
+    assert calls.audio_asked == []

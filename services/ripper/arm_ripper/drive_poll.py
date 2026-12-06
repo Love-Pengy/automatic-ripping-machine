@@ -48,6 +48,29 @@ def classify_drive_error(exc: OSError) -> DriveErrorKind:
     return DriveErrorKind.OTHER
 
 
+# <linux/cdrom.h>: what the kernel reads from the disc's table of contents.
+CDROM_DISC_STATUS = 0x5327
+CDS_AUDIO = 100  # audio tracks only
+CDS_MIXED = 105  # audio and data tracks (Enhanced CD / CD-Extra)
+_AUDIO_DISC_STATUSES = frozenset({CDS_AUDIO, CDS_MIXED})
+
+
+def holds_audio_tracks(device_path: str) -> bool:
+    """Whether the kernel's reading of the disc's TOC finds audio tracks (an audio or mixed-mode CD). False when the
+    drive can't say (not ready, no disc, the ioctl failed): the caller then scans as it would without asking. Needs
+    no privilege beyond read access to the node, like `read_drive_status`."""
+    try:
+        fd = os.open(device_path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return fcntl.ioctl(fd, CDROM_DISC_STATUS) in _AUDIO_DISC_STATUSES
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def read_drive_status(device_path: str) -> DriveState:
     fd = os.open(device_path, os.O_RDONLY | os.O_NONBLOCK)
     try:
