@@ -14,7 +14,8 @@ of `TranscodeDispatcher`. Each tick:
    disabled and turning notifications on later would dump the entire
    backlog.
 4. Otherwise, for each event: load the `Job` (if any), format the default
-   (title, body) into a `Message`, and feed that message to every
+   (title, body) into a `Message` (a `session.*` event's payload gains what
+   the session wrote, `session_outputs`), and feed that message to every
    registered `NotificationListener`. Each listener decides internally
    whether it cares and how it delivers (apprise fan-out, in-app inbox,
    …). A listener's exception is caught and logged per-listener so one
@@ -41,6 +42,7 @@ from sqlmodel import col, select
 from arm_backend.config import Settings
 from arm_backend.notification_format import format_event
 from arm_backend.notifications.message import Message, NotificationListener
+from arm_backend.session_outputs import session_output_details
 from arm_backend.constants import CONFIG_SINGLETON_ID
 from arm_common import Config, Event, Job, with_log_context
 from arm_common.models.config import DEFAULT_EVENT_RETENTION_DAYS
@@ -150,6 +152,16 @@ async def _apprise_enabled(db: AsyncSession) -> bool:
     return cfg is not None and cfg.notifications_enabled
 
 
+async def message_payload(db: AsyncSession, event: Event) -> dict[str, Any]:
+    """The payload a message carries: the event's, and for a `session.*` event what the session wrote (its media
+    type, artist, album and outputs) as it stands now."""
+    payload = dict(event.payload_json or {})
+    application_id = payload.get("session_application_id")
+    if event.event_type.startswith("session.") and isinstance(application_id, str):
+        payload.update(await session_output_details(db, application_id))
+    return payload
+
+
 class MessageDispatcher:
     def __init__(
         self,
@@ -229,7 +241,7 @@ class MessageDispatcher:
             default_title=default_title,
             default_body=default_body,
             job=job,
-            payload=event.payload_json or {},
+            payload=await message_payload(db, event),
             apprise_enabled=apprise_enabled,
         )
 

@@ -36,6 +36,7 @@ Every render-context variable is also exported as an `ARM_*` variable:
 | `ARM_JOB_ID`, `ARM_JOB_TITLE`, `ARM_JOB_YEAR`, `ARM_JOB_DISC_TYPE`, `ARM_DRIVE_ID`, `ARM_OCCURRED_AT` | job and event envelope |
 | `ARM_STATUS`, `ARM_TRACKS_DONE`, `ARM_TRACKS_FAILED`, `ARM_TRACKS_TOTAL` | `rip.*` events |
 | `ARM_STATUS`, `ARM_SESSION_ID`, `ARM_SESSION_APPLICATION_ID` | `session.*` events |
+| `ARM_MEDIA_TYPE`, `ARM_ARTIST`, `ARM_ALBUM`, `ARM_OUTPUTS` | `session.*` events: what the session wrote (below) |
 | `ARM_VOLUME_LABEL`, `ARM_DISC_TYPE` | `rip.needs_user_input` |
 | `ARM_TITLE`, `ARM_BODY` | same values as `$1` and `$2` |
 | `ARM_MEDIA_ROOT`, `ARM_RAW_ROOT` | `/media` and `/raw` inside the container |
@@ -43,6 +44,25 @@ Every render-context variable is also exported as an `ARM_*` variable:
 Unknown values are empty strings. `GET /api/notifications/event-types` is
 the authoritative per-event list. The Test panel in the UI shows the exact
 values for a chosen event.
+
+### What a session wrote
+
+A `session.*` event tells a script what the session produced, as it stands
+when the notification is sent:
+
+- `ARM_MEDIA_TYPE`: the session's media type (`movie`, `tv`, `music`, `data`, `iso`).
+- `ARM_ARTIST`, `ARM_ALBUM`: the release's artist and album on a music job;
+  empty for anything else.
+- `ARM_OUTPUTS`: a JSON list with one entry per finished output, in track
+  order. `path` is relative to `ARM_MEDIA_ROOT`; `duration_seconds` is `null`
+  when the length is not known.
+
+      [{"path": "Radiohead/OK Computer/01 - Airbag - flac.flac",
+        "track_number": 1, "title": "Airbag", "duration_seconds": 284}]
+
+A track's `title` is its song on a music job, else the track's own title,
+else the job's. Failed and cancelled tracks are not listed. The same names
+work in title and body templates (`{artist}`, `{outputs}`).
 
 ## Declaring inputs
 
@@ -124,6 +144,34 @@ is not captured. A timeout kills the script and everything it started.
   curl; recipient, subject, and priority per event.
 - [plex-refresh.sh](examples/plex-refresh.sh): refresh a Plex library section
   on `session.completed`.
+- [lrclib-lyrics.sh](examples/lrclib-lyrics.sh): write each encoded song's
+  lyrics from LRCLIB to a `.lrc` file beside it (below).
+
+### Lyrics from LRCLIB
+
+`lrclib-lyrics.sh` looks up each track a music session encoded on
+[LRCLIB](https://lrclib.net) (free, no key) by its title, artist, album and
+length, and writes the lyrics to `<track>.lrc` beside the file. Jellyfin,
+Navidrome and Plex read lyrics from there.
+
+1. Copy the script into `arm/scripts/` and make it executable.
+2. Add a Bash script channel that points at it, subscribe it to
+   `session.completed` and `session.partial`, and set its timeout to 120
+   seconds. Other events and video sessions make it exit at once.
+3. Pick the inputs:
+   - **Lyrics**: `synced` writes synced lyrics (each line with its time in
+     the song) when LRCLIB has them, else the plain lyrics; `plain` writes
+     the lyrics without times.
+   - **Replace existing .lrc files**: `no` keeps a `.lrc` file that is
+     already beside a track; `yes` replaces it.
+   - **LRCLIB API URL**: leave it unless you run your own LRCLIB.
+
+To use your own lyrics for a track, put your `.lrc` file beside it: with
+**Replace existing .lrc files** at `no`, the script never overwrites it. A
+song LRCLIB has no lyrics for, or lists as instrumental, is skipped. The run
+fails, and shows why on the channel, only when LRCLIB cannot be reached or
+the time runs out. The script uses nothing beyond bash and Python's standard
+library, so it runs in the stock backend image.
 
 ## Migrating from v2 `BASH_SCRIPT`
 

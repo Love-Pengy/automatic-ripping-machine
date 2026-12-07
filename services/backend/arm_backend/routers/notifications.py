@@ -25,6 +25,7 @@ JWT-guarded.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -312,6 +313,19 @@ _SAMPLE_VALUES: dict[str, str] = {
     "disc_type": "dvd",
     "session_id": "ses_example",
     "session_application_id": "sapp_example",
+    "media_type": "music",
+    "artist": "Example Artist",
+    "album": "Example Album",
+    "outputs": json.dumps(
+        [
+            {
+                "path": "Example Artist/Example Album/01 - Example Song - flac.flac",
+                "track_number": 1,
+                "title": "Example Song",
+                "duration_seconds": 215,
+            }
+        ]
+    ),
 }
 
 

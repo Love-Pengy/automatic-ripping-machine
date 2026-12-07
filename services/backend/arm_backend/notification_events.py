@@ -26,8 +26,15 @@ def _rip(label: str, title: str, body: str) -> EventSpec:
     return EventSpec(label, title, body, _COMMON + ("status", "tracks_done", "tracks_failed", "tracks_total"))
 
 
+# What a session wrote (`session_outputs`): `outputs` is a JSON list of {path, track_number, title,
+# duration_seconds}, path relative to the media root; artist and album are a music job's, else empty.
+_SESSION_OUTPUTS = ("media_type", "artist", "album", "outputs")
+
+
 def _session(label: str, title: str, body: str) -> EventSpec:
-    return EventSpec(label, title, body, _COMMON + ("status", "session_id", "session_application_id"))
+    return EventSpec(
+        label, title, body, _COMMON + ("status", "session_id", "session_application_id") + _SESSION_OUTPUTS
+    )
 
 
 EVENT_VOCAB: dict[str, EventSpec] = {

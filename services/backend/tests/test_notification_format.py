@@ -250,3 +250,17 @@ def test_resolve_title_body_caps_width_spec_amplification() -> None:
     )
     assert len(title) <= 4001  # cap is 4000 chars + 1 ellipsis
     assert len(body) <= 16001  # cap is 16000 chars + 1 ellipsis
+
+
+def test_a_list_or_object_variable_renders_as_json() -> None:
+    from arm_backend.notification_format import context_from_message
+
+    ctx = context_from_message(
+        event_type="session.completed",
+        job=None,
+        job_id="job_1",
+        payload={"outputs": [{"path": "Ärtist/a.flac", "track_number": 1}], "artist": "Ärtist"},
+    )
+    assert ctx["outputs"] == '[{"path": "Ärtist/a.flac", "track_number": 1}]'
+    assert ctx["artist"] == "Ärtist"
+    assert ctx["media_type"] == ""

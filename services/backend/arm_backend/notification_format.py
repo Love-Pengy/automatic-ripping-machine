@@ -9,6 +9,7 @@ defaults, and what an override can inject are provably the same set.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -21,7 +22,12 @@ class TemplateRenderError(ValueError):
 
 
 def _str(value: object) -> str:
-    return "" if value is None else str(value)
+    """A variable's value as text: '' for None, JSON for a list or an object (a session's `outputs`)."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
 
 
 def context_from_message(
