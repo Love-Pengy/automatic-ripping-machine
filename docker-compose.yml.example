@@ -119,7 +119,9 @@ services:
       ARM_TRANSCODE_CAPABLE: ${ARM_TRANSCODE_CAPABLE:-true}
     volumes:
       - ./arm/logs:/logs
-      - ./arm/media:/media
+      # The same folder the transcoders write finished media to, so the backend
+      # (job deletes, notification hooks) sees what they wrote.
+      - ${ARM_HOST_MEDIA_PATH:-./arm/media}:/media
       - ./arm/raw:/raw
       # Staging: with ARM_HOST_STAGING_PATH unset it is `.staging` inside the
       # raw folder, reached through /raw (so a stage can be a hard link), and
